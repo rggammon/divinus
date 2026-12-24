@@ -5,7 +5,12 @@
 #include <unistd.h>
 #include <poll.h>
 #include <linux/videodev2.h>
+#include <dirent.h>
 
+static DIR *fake_opendir(const char *path);
+static struct dirent *fake_readdir(DIR *dir);
+static int fake_closedir(DIR *dir);
+static int fake_open(const char *path, int flags, ...);
 static int fake_ioctl(int fd, unsigned long op, ...);
 static int fake_poll(struct pollfd *p, nfds_t count, int timeout);
 static int fake_close(int fd);
@@ -14,14 +19,48 @@ static int fake_munmap(void *data, size_t size);
 #define poll fake_poll
 #define close fake_close
 #define munmap fake_munmap
+#define opendir fake_opendir
+#define readdir fake_readdir
+#define closedir fake_closedir
+#define open fake_open
 #include "../../src/hal/plus/gm8126_v4l2.c"
 #undef ioctl
 #undef poll
 #undef close
 #undef munmap
+#undef opendir
+#undef readdir
+#undef closedir
+#undef open
 
 static int step, corrupt, stops, closes, unmapped;
 static unsigned char encoded[256];
+static int dir_index;
+
+static DIR *fake_opendir(const char *path)
+{
+    assert(!strcmp(path, "/sys/class/video4linux"));
+    dir_index = 0;
+    return (DIR *)&dir_index;
+}
+
+static struct dirent *fake_readdir(DIR *dir)
+{
+    static struct dirent entry;
+    (void)dir;
+    if (dir_index == 2) return NULL;
+    strcpy(entry.d_name, dir_index++ ? "video47" : "video3");
+    return &entry;
+}
+
+static int fake_closedir(DIR *dir) { (void)dir; return 0; }
+static int fake_open(const char *path, int flags, ...)
+{
+    (void)flags;
+    if (!strcmp(path, "/dev/video47")) return 301;
+    assert(!strcmp(path, "/dev/video3"));
+    return 302;
+}
 
 static int fake_ioctl(int fd, unsigned long op, ...)
 {
@@ -30,6 +69,15 @@ static int fake_ioctl(int fd, unsigned long op, ...)
     void *arg = va_arg(args, void *);
     va_end(args);
     struct v4l2_buffer *b = arg;
+    if (op == VIDIOC_QUERYCAP) {
+        struct v4l2_capability *cap = arg;
+        strcpy((char *)cap->driver, fd == 301 ? "gm-cap020" : "gm-mcp200");
+        strcpy((char *)cap->card, fd == 301 ? "GM8126 capture" : "GM8126 H.264 encoder");
+        cap->capabilities = V4L2_CAP_DEVICE_CAPS;
+        cap->device_caps = V4L2_CAP_STREAMING |
+            (fd == 301 ? V4L2_CAP_VIDEO_CAPTURE : V4L2_CAP_VIDEO_M2M);
+        return 0;
+    }
     if (op == VIDIOC_STREAMOFF) {
         int type = *(int *)arg;
         if (stops == 0) assert(fd == 101 && type == V4L2_BUF_TYPE_VIDEO_CAPTURE);
@@ -74,7 +122,7 @@ static int fake_poll(struct pollfd *p, nfds_t count, int timeout)
     return 1;
 }
 
-static int fake_close(int fd) { assert(fd >= 101 && fd <= 204); closes++; return 0; }
+static int fake_close(int fd) { assert(fd >= 101 && fd <= 302); closes++; return 0; }
 static int fake_munmap(void *data, size_t size)
 {
     assert(data == encoded && size == sizeof(encoded));
@@ -102,6 +150,8 @@ int main(void)
     assert(!gm8126_compatible("grainmedia,gm8126-other", 23));
     assert(!gm8126_compatible("grainmedia,gm8126", 16));
     assert(!gm8126_compatible("other,gm8126", sizeof("other,gm8126")));
+    assert(gm8126_find_video("gm-cap020", "GM8126 capture") == 301);
+    assert(gm8126_find_video("gm-mcp200", "GM8126 H.264 encoder") == 302);
     setup();
     gm8126_frame frame;
     assert(gm8126_encode(&frame) == 0);

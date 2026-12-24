@@ -1,5 +1,8 @@
 system:
   web_port: 8080
+  web_whitelist:
+    - 127.0.0.1/32
+    - 192.168.50.0/24
   web_enable_static: false
   web_enable_auth: true
   web_auth_user: viewer
@@ -45,7 +48,7 @@ mp4:
   fps: 30
   gop: 30
   bitrate: 1024
-  profile: BASELINE
+  profile: 0
 jpeg:
   enable: false
 mjpeg:

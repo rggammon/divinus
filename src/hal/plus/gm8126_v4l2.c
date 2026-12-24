@@ -54,22 +54,9 @@ int gm8126_find_video(const char *driver, const char *card)
     if (!dir)
         return -1;
     while ((entry = readdir(dir))) {
-        char path[512], name[128];
+        char path[512];
         struct v4l2_capability cap = {0};
         if (strncmp(entry->d_name, "video", 5))
-            continue;
-        snprintf(path, sizeof(path), "/sys/class/video4linux/%s/name", entry->d_name);
-        FILE *file = fopen(path, "r");
-        if (!file) {
-            HAL_WARNING("gm8126", "Reading %s: %s\n", path, strerror(errno));
-            continue;
-        }
-        char *line = fgets(name, sizeof(name), file);
-        fclose(file);
-        if (!line)
-            continue;
-        name[strcspn(name, "\n")] = 0;
-        if (strcmp(name, card))
             continue;
         snprintf(path, sizeof(path), "/dev/%s", entry->d_name);
         int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
