@@ -48,9 +48,12 @@ static inline int __rtcp_send_sr(struct connection_item_t *con, int track_id)
             osent: htonl(t->rtcp_octet)}}};
 
     if (con->nonblocking_video) {
-        unsigned char head[4] = {'$', t->is_tcp ? t->channel_rtcp : 1, 0, 36};
+        size_t length = offsetof(rtcp_t, r.sr.rr);
+        rtcp.common.length = htons(length / 4 - 1);
+        unsigned char head[4] = {'$', t->is_tcp ? t->channel_rtcp : 1,
+            length >> 8, length & 255};
         if (rtsp_tx_append(con, head, sizeof(head)) != SUCCESS ||
-            rtsp_tx_append(con, &rtcp, sizeof(rtcp)) != SUCCESS)
+            rtsp_tx_append(con, &rtcp, length) != SUCCESS)
             return FAILURE;
     } else if (t->is_tcp) {
         unsigned char head[4];
