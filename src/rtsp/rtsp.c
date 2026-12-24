@@ -141,6 +141,28 @@ static int __rtsp_write(struct connection_item_t *p, const char *fmt, ...)
     va_list args;
     int ret;
 
+    if (p->nonblocking_video) {
+        va_start(args, fmt);
+        va_list measure;
+        va_copy(measure, args);
+        ret = vsnprintf(NULL, 0, fmt, measure);
+        va_end(measure);
+        char *reply = NULL;
+        if (ret >= 0 && ret < 16384 && p->reply_len < 16384 - ret)
+            reply = realloc(p->reply_buf, p->reply_len + ret + 1);
+        if (!reply) {
+            va_end(args);
+            ERR("queueing RTSP response failed\n");
+            shutdown(p->client_fd, SHUT_RDWR);
+            return FAILURE;
+        }
+        p->reply_buf = reply;
+        vsnprintf(p->reply_buf + p->reply_len, ret + 1, fmt, args);
+        va_end(args);
+        p->reply_len += ret;
+        return ret;
+    }
+
     pthread_mutex_lock(&p->write_mutex);
     va_start(args, fmt);
     ret = vfprintf(p->fp_tcp_write, fmt, args);
@@ -329,6 +351,8 @@ static void __method_error(struct connection_item_t *p, rtsp_handle h)
 
 static void __method_play(struct connection_item_t *p, rtsp_handle h)
 {
+    p->video_wait_idr = 1;
+    p->video_idr_requested = 0;
     __rtsp_write(p,
         "RTSP/1.0 200 OK\r\n"
         "CSeq: %d\r\n"
@@ -399,6 +423,51 @@ static int __message_proc_sock(struct list_t *e, void *p)
     if (con->con_state == __CON_S_DISCONNECTED) {
         ERR("zombie connection detected: report to author\n");
         return SUCCESS;
+    }
+
+    if (con->nonblocking_video && con->reply_sent < con->reply_len &&
+        (!con->trans[0].is_tcp || !con->tx_sent) &&
+        FD_ISSET(con->client_fd, &socks->wfds)) {
+        ssize_t sent = send(con->client_fd, con->reply_buf + con->reply_sent,
+            con->reply_len - con->reply_sent, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent > 0) {
+            con->reply_sent += sent;
+            if (con->reply_sent == con->reply_len) con->reply_sent = con->reply_len = 0;
+        } else if (!sent || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            ERR("RTSP response output failed\n");
+            shutdown(con->client_fd, SHUT_RDWR);
+        }
+    } else if (con->nonblocking_video && con->tx_sent < con->tx_len) {
+        for (int packets = 0; packets < 64 && con->tx_sent < con->tx_len; packets++) {
+            size_t length = con->tx_len - con->tx_sent;
+            unsigned char *data = con->tx_buf + con->tx_sent;
+            size_t prefix = 0;
+            int fd = con->client_fd;
+            if (!con->trans[0].is_tcp) {
+                prefix = 4;
+                length = (data[2] << 8) | data[3];
+                fd = data[1] == 1 ? con->trans[0].server_rtcp_fd :
+                    con->trans[0].server_rtp_fd;
+            }
+            if (fd <= 0 || !FD_ISSET(fd, &socks->wfds)) break;
+            ssize_t sent = send(fd, data + prefix, length, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (sent > 0) {
+                con->tx_sent += sent + prefix;
+                if (con->tx_sent == con->tx_len) con->tx_sent = con->tx_len = 0;
+            } else if (sent == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                ERR("client output failed: %s\n", sent ? strerror(errno) : "closed");
+                shutdown(con->client_fd, SHUT_RDWR);
+                break;
+            } else if (prefix && errno != EINTR) {
+                con->tx_sent = con->tx_len = 0;
+                con->video_wait_idr = 1;
+                con->video_idr_requested = 0;
+                con->video_drops++;
+                break;
+            } else {
+                break;
+            }
+        }
     }
 
     if (FD_ISSET(con->client_fd, &(socks->rfds))) {
@@ -566,6 +635,14 @@ static int __connection_reset(void *v)
 
     p->client_fd = 0;
     p->con_state = __CON_S_DISCONNECTED;
+    if (p->video_drops)
+        fprintf(stderr, "[rtsp] disconnected client: %u encoded frames dropped\n", p->video_drops);
+    free(p->tx_buf);
+    p->tx_buf = NULL;
+    p->tx_sent = p->tx_len = p->tx_capacity = p->video_drops = 0;
+    free(p->reply_buf);
+    p->reply_buf = NULL;
+    p->reply_len = p->reply_sent = 0;
 
     for (int i = 0; i < sizeof(p->trans) / sizeof(*p->trans); i++) {
         if (p->trans[i].server_rtcp_fd != 0) {
@@ -616,11 +693,16 @@ __connection_list_add(bufpool_handle con_pool, struct list_head_t *head, int fd,
 
     p->tx_len = 0;
     if (!p->tx_buf) p->tx_buf = malloc(RTSP_TX_BATCH);
+    if (!p->tx_buf) {
+        ERR("allocating client output failed\n");
+        goto error;
+    }
+    p->tx_capacity = RTSP_TX_BATCH;
     p->con_state = __CON_S_INIT;
 
     return list_add(head, &(p->list_entry));
 error:
-    __connection_reset(&p->list_entry);
+    __connection_reset(p);
     return FAILURE;
 }
 
@@ -648,6 +730,18 @@ static inline int __set_select_sock(struct list_t *p, void *param)
     list_upcast(c, p);
 
     FD_SET(c->client_fd, &(socks->rfds));
+    if (c->nonblocking_video && c->reply_sent < c->reply_len &&
+        (!c->trans[0].is_tcp || !c->tx_sent))
+        FD_SET(c->client_fd, &socks->wfds);
+    if (c->nonblocking_video && c->tx_sent < c->tx_len) {
+        int fd = c->trans[0].is_tcp ? c->client_fd :
+            (c->tx_buf[c->tx_sent + 1] == 1 ?
+                c->trans[0].server_rtcp_fd : c->trans[0].server_rtp_fd);
+        if (fd > 0) {
+            FD_SET(fd, &socks->wfds);
+            socks->nfds = max(socks->nfds, fd + 1);
+        }
+    }
 
     return SUCCESS;
 }
@@ -822,6 +916,18 @@ static inline int __accept_proc_sock(rtsp_handle h, int server_fd, struct sock_s
            connection took RTSP down until the next restart. */
         if (__connection_list_add(h->con_pool, &h->con_list, fd, from_addr) != SUCCESS)
             ERR("no free connection slot, refusing client\n");
+        else {
+            struct connection_item_t *con = NULL;
+            for (struct list_t *item = h->con_list.list; item; item = item->next) {
+                list_upcast(con, item);
+                if (con->client_fd == fd) {
+                    con->nonblocking_video = h->nonblocking_video;
+                    con->video_wait_idr = 1;
+                    con->video_idr_requested = 0;
+                    break;
+                }
+            }
+        }
     }
 
     return SUCCESS;
@@ -861,13 +967,17 @@ static void *rtspThrFxn(void *v)
 
     while (!gbl_get_quit(h->sharedp->gbl)) {
         FD_ZERO(&(socks.rfds));
+        FD_ZERO(&(socks.wfds));
         FD_SET(server_fd, &(socks.rfds));
-        socks.timeout.tv_sec = 1;
-        socks.timeout.tv_usec = 0;
+        socks.timeout.tv_sec = rh->nonblocking_video ? 0 : 1;
+        socks.timeout.tv_usec = rh->nonblocking_video ? 10000 : 0;
 
-        ASSERT(list_map_inline(&rh->con_list, (__set_select_sock), &socks) == SUCCESS, goto error);
+        rtsp_lock(rh);
+        int prepared = list_map_inline(&rh->con_list, (__set_select_sock), &socks);
+        rtsp_unlock(rh);
+        ASSERT(prepared == SUCCESS, goto error);
 
-        ASSERT((ret_select = select(socks.nfds, &(socks.rfds), NULL, NULL, &(socks.timeout))) >= 0, ({
+        ASSERT((ret_select = select(socks.nfds, &(socks.rfds), &(socks.wfds), NULL, &(socks.timeout))) >= 0, ({
                     ERR("select:%s\n", strerror(errno));
                     goto error;}));
 
@@ -909,12 +1019,11 @@ void rtsp_finish(rtsp_handle h)
 {
     /* close every connections in the handle */
     if (h) {
-        list_destroy(&h->con_list);
-
         if (h->pool) {
             gbl_set_quit(h->pool->sharedp->gbl);
 
             ASSERT(threadpool_join(h->pool) == SUCCESS, ERR("thread join with error\n"));
+            list_destroy(&h->con_list);
 
             bufpool_delete(h->con_pool);
             bufpool_delete(h->transfer_pool);
@@ -935,7 +1044,7 @@ void rtsp_finish(rtsp_handle h)
     return;
 }
 
-rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
+static rtsp_handle rtsp_create_mode(unsigned char max_con, unsigned int port, int priority, char nonblocking)
 {
     rtsp_handle       nh = NULL;
 
@@ -949,6 +1058,7 @@ rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
     nh->max_con = max_con;
     nh->port = port;
     nh->priority = priority;
+    nh->nonblocking_video = nonblocking;
 
     pthread_mutex_init(&nh->mutex,NULL);
 
@@ -970,6 +1080,16 @@ rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
 error:
     rtsp_finish(nh);
     return NULL;
+}
+
+rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
+{
+    return rtsp_create_mode(max_con, port, priority, 0);
+}
+
+rtsp_handle rtsp_create_nonblocking(unsigned char max_con, unsigned int port, int priority)
+{
+    return rtsp_create_mode(max_con, port, priority, 1);
 }
 
 void rtsp_configure_auth(rtsp_handle h, const char *user, const char *pass)

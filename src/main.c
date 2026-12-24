@@ -61,12 +61,22 @@ int main(int argc, char *argv[]) {
     if (!*family)
         HAL_ERROR("hal", "Unsupported chip family! Quitting...\n");
 
+#if defined(__arm__) && !defined(__ARM_PCS_VFP)
+    if (plat == HAL_PLATFORM_GM8126 && argc > 1)
+        return gm8126_control_cli(argc, argv);
+#endif
+
     fprintf(stderr, "%s Divinus (rev %s) for %s %s\n",
         HAL_COLOR("\033[0m\033[7m"), GIT_REV, family, HAL_COLOR("\033[0m"));
     fprintf(stderr, "Chip ID: %s\n", chip);
 
     if (app_config_parse() != CONFIG_OK)
         HAL_ERROR("hal", "Can't load app config 'divinus.yaml'\n");
+
+#if defined(__arm__) && !defined(__ARM_PCS_VFP)
+    if (plat == HAL_PLATFORM_GM8126 && gm8126_config_validate())
+        return EXIT_FAILURE;
+#endif
 
     if (app_config.watchdog)
         watchdog_start(app_config.watchdog);
@@ -76,7 +86,11 @@ int main(int argc, char *argv[]) {
     server_start();
 
     if (app_config.rtsp_enable) {
-        rtspHandle = rtsp_create(RTSP_MAXIMUM_CONNECTIONS, app_config.rtsp_port, 1);
+        rtspHandle = plat == HAL_PLATFORM_GM8126 ?
+            rtsp_create_nonblocking(RTSP_MAXIMUM_CONNECTIONS, app_config.rtsp_port, 1) :
+            rtsp_create(RTSP_MAXIMUM_CONNECTIONS, app_config.rtsp_port, 1);
+        if (!rtspHandle)
+            HAL_ERROR("rtsp", "Starting the server failed.\n");
         rtsp_latch_audio_codec();
         HAL_INFO("rtsp", "Started listening for clients...\n");
         if (app_config.rtsp_enable_auth) {
@@ -151,5 +165,9 @@ int main(int argc, char *argv[]) {
     }
 
     fprintf(stderr, "Main thread is shutting down...\n");
+#if defined(__arm__) && !defined(__ARM_PCS_VFP)
+    if (plat == HAL_PLATFORM_GM8126 && gm8126_failed)
+        return EXIT_FAILURE;
+#endif
     return EXIT_SUCCESS;
 }

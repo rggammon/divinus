@@ -19,6 +19,8 @@
 #include "bufpool.h"
 #include "mime.h"
 
+extern void request_idr(void);
+
 /******************************************************************************
  *              PRIVATE DEFINITIONS
  ******************************************************************************/
@@ -243,6 +245,18 @@ static inline int __rtp_send_eachconnection(struct list_t *e, void *v)
     rtp->packet.header.ssrc = htonl(con->ssrc);
     con->trans[track_id].rtp_seq += 1;
 
+    if (con->nonblocking_video) {
+        unsigned char head[4] = {'$', con->trans[track_id].is_tcp ?
+            con->trans[track_id].channel_rtp : 0,
+            (rtp->rtpsize >> 8) & 255, rtp->rtpsize & 255};
+        if (rtsp_tx_append(con, head, sizeof(head)) != SUCCESS ||
+            rtsp_tx_append(con, &rtp->packet, rtp->rtpsize) != SUCCESS)
+            return FAILURE;
+        con->trans[track_id].rtcp_packet_cnt++;
+        con->trans[track_id].rtcp_octet += rtp->rtpsize;
+        return SUCCESS;
+    }
+
     if (con->trans[track_id].is_tcp) {
         unsigned char head[4];
         head[0] = '$';
@@ -384,18 +398,18 @@ static inline int __retrieve_sprop(rtsp_handle h, unsigned char *buf, size_t len
                 DASSERT(base64->base == 64, return FAILURE);
 
                 /* optimistic lock */
-                rtsp_lock(h);
+                if (!h->nonblocking_video) rtsp_lock(h);
                 if (h->sprop_vps_b64) {
                     DBG("vps is set by another thread?\n");
                     mime_encoded_delete(base64);
                 } else {
                     h->sprop_vps_b64 = base64;
                 }
-                rtsp_unlock(h);
+                if (!h->nonblocking_video) rtsp_unlock(h);
             }
         }
-        rtsp_lock(h);
-        rtsp_unlock(h);
+        if (!h->nonblocking_video) rtsp_lock(h);
+        if (!h->nonblocking_video) rtsp_unlock(h);
         base64 = NULL;
     }
 
@@ -414,7 +428,7 @@ static inline int __retrieve_sprop(rtsp_handle h, unsigned char *buf, size_t len
                 DASSERT(base64->base == 64, return FAILURE);
 
                 /* optimistic lock */
-                rtsp_lock(h);
+                if (!h->nonblocking_video) rtsp_lock(h);
                 if (h->sprop_sps_b64) {
                     DBG("sps is set by another thread?\n");
                     mime_encoded_delete(base64);
@@ -428,7 +442,7 @@ static inline int __retrieve_sprop(rtsp_handle h, unsigned char *buf, size_t len
                 } else {
                     h->sprop_sps_b16 = base16;
                 }
-                rtsp_unlock(h);
+                if (!h->nonblocking_video) rtsp_unlock(h);
             }
         }
 
@@ -449,18 +463,18 @@ static inline int __retrieve_sprop(rtsp_handle h, unsigned char *buf, size_t len
                 DASSERT(base64->base == 64, return FAILURE);
 
                 /* optimistic lock */
-                rtsp_lock(h);
+                if (!h->nonblocking_video) rtsp_lock(h);
                 if (h->sprop_pps_b64) {
                     DBG("pps is set by another thread?\n");
                     mime_encoded_delete(base64);
                 } else {
                     h->sprop_pps_b64 = base64;
                 }
-                rtsp_unlock(h);
+                if (!h->nonblocking_video) rtsp_unlock(h);
             }
         }
-        rtsp_lock(h);
-        rtsp_unlock(h);
+        if (!h->nonblocking_video) rtsp_lock(h);
+        if (!h->nonblocking_video) rtsp_unlock(h);
         base64 = NULL;
     }
 
@@ -501,6 +515,71 @@ void rtp_disable_audio(rtsp_handle h)
     h->audioPt = 255;
 }
 
+static int rtp_enqueue_h264(rtsp_handle h, hal_vidstream *stream)
+{
+    struct transfer_item_t transfers[RTSP_MAXIMUM_CONNECTIONS] = {0};
+    struct list_head_t list = {0};
+    unsigned int clients = 0;
+    int ret = FAILURE, keyframe = 0, need_idr = 0, track = 0;
+    size_t size = 0;
+    if (pthread_mutex_trylock(&h->mutex)) {
+        __atomic_store_n(&h->video_discontinuity, 1, __ATOMIC_RELAXED);
+        return SUCCESS;
+    }
+    unsigned int discontinuity = __atomic_exchange_n(&h->video_discontinuity, 0, __ATOMIC_RELAXED);
+    __frame_ts_video = (unsigned int)(stream->pack[0].timestamp * 9 / 100);
+    for (unsigned int i = 0; i < stream->count; i++) {
+        hal_vidpack *pack = &stream->pack[i];
+        size += pack->length - pack->offset;
+        for (int j = 0; j < pack->naluCnt; j++)
+            keyframe |= pack->nalu[j].type == 5;
+        if (__retrieve_sprop(h, pack->data + pack->offset, pack->length - pack->offset) != SUCCESS)
+            goto done;
+    }
+    for (struct list_t *item = h->con_list.list; item; item = item->next) {
+        struct connection_item_t *con;
+        list_upcast(con, item);
+        if (con->con_state != __CON_S_PLAYING ||
+            (!con->trans[0].is_tcp && !con->trans[0].server_port_rtp))
+            continue;
+        if (discontinuity || con->tx_len || con->reply_len) {
+            con->video_wait_idr = 1;
+            con->video_idr_requested = 0;
+            if (++con->video_drops == 1 || con->video_drops % 300 == 0)
+                fprintf(stderr, "[rtsp] client encoded frame drops=%u; waiting for IDR\n", con->video_drops);
+            if (con->tx_len || con->reply_len)
+                continue;
+        }
+        if (con->video_wait_idr && !keyframe) {
+            if (!con->video_idr_requested) need_idr = con->video_idr_requested = 1;
+            continue;
+        }
+        if (rtsp_tx_reserve(con, size + size / 32 + 4096) != SUCCESS) {
+            shutdown(con->client_fd, SHUT_RDWR);
+            continue;
+        }
+        con->video_wait_idr = con->video_idr_requested = 0;
+        transfers[clients].con = con;
+        list_add(&list, &transfers[clients++].list_entry);
+    }
+    for (unsigned int i = 0; i < stream->count && list.list; i++) {
+        unsigned char *data = stream->pack[i].data + stream->pack[i].offset;
+        size_t length = stream->pack[i].length - stream->pack[i].offset;
+        unsigned char *nal = data;
+        size_t nalsize = 0;
+        while (nal_split(data, &nal, &nalsize, length) == SUCCESS)
+            if (__transfer_nal_h26x(&list, nal, nalsize, 0) != SUCCESS)
+                goto done;
+    }
+    if (list_map_inline(&list, __rtcp_poll, &track) != SUCCESS)
+        goto done;
+    ret = SUCCESS;
+done:
+    rtsp_unlock(h);
+    if (need_idr) request_idr();
+    return ret;
+}
+
 int rtp_send_h26x(rtsp_handle h, hal_vidstream *stream, char isH265)
 {
     int ret = FAILURE;
@@ -524,6 +603,9 @@ int rtp_send_h26x(rtsp_handle h, hal_vidstream *stream, char isH265)
      * time for HALs that leave the timestamp at zero */
     __frame_ts_video = (stream->count && stream->pack[0].timestamp) ?
         (unsigned int)(stream->pack[0].timestamp * 9 / 100) : ((millis() * 90) & UINT32_MAX);
+
+    if (h->nonblocking_video)
+        return isH265 ? FAILURE : rtp_enqueue_h264(h, stream);
 
     for (int i = 0; i < stream->count; i++) {
         ASSERT(__retrieve_sprop(h, stream->pack[i].data + stream->pack[i].offset, 

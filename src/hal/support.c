@@ -28,6 +28,7 @@ void hal_identify(void) {
     if (f1_system_identify()) return;
     if (f2_system_identify()) return;
 #endif
+    if (gm8126_system_identify()) return;
     if (gm_system_identify()) return;
     if (ak_system_identify()) return;
     if (v1_system_identify()) return;

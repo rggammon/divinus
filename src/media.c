@@ -187,6 +187,9 @@ void *aenc_thread(void) {
 int save_video_stream(char index, hal_vidstream *stream) {
     int ret;
 
+    if (plat == HAL_PLATFORM_GM8126)
+        return rtp_send_h26x(rtspHandle, stream, 0);
+
     switch (chnState[index].payload) {
         case HAL_VIDCODEC_H264:
         case HAL_VIDCODEC_H265:
@@ -340,6 +343,7 @@ void request_idr(void) {
         case HAL_PLATFORM_RK:  rk_video_request_idr(index); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
         case HAL_PLATFORM_AK:  ak_video_request_idr(index); break;
+        case HAL_PLATFORM_GM8126: gm8126_video_request_idr(index); break;
         case HAL_PLATFORM_GM:  gm_video_request_idr(index); break;
         case HAL_PLATFORM_V1:  v1_video_request_idr(index); break;
         case HAL_PLATFORM_V2:  v2_video_request_idr(index); break;
@@ -407,6 +411,10 @@ int create_channel(char index, short width, short height, char framerate, char j
         case HAL_PLATFORM_RK:  return rk_channel_create(index, width, height,
             app_config.mirror, app_config.flip);
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126:
+            if (index != 0 || jpeg || width != 1280 || height != 720 || framerate != 30)
+                HAL_ERROR("gm8126", "Only one native 720p30 H.264 channel is supported.\n");
+            return EXIT_SUCCESS;
         case HAL_PLATFORM_AK:  return EXIT_SUCCESS;
         case HAL_PLATFORM_GM:  return EXIT_SUCCESS;
         case HAL_PLATFORM_V1:  return v1_channel_create(index, width, height,
@@ -439,6 +447,7 @@ int bind_channel(char index, char framerate, char jpeg) {
         case HAL_PLATFORM_M6:  return m6_channel_bind(index, framerate);
         case HAL_PLATFORM_RK:  return rk_channel_bind(index);
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126: return gm8126_stream_start() < 0 ? EXIT_FAILURE : EXIT_SUCCESS;
         case HAL_PLATFORM_AK:  return ak_channel_bind(index);
         case HAL_PLATFORM_GM:  return gm_channel_bind(index);
         case HAL_PLATFORM_V1:  return v1_channel_bind(index);
@@ -465,6 +474,7 @@ int unbind_channel(char index, char jpeg) {
         case HAL_PLATFORM_M6:  return m6_channel_unbind(index);
         case HAL_PLATFORM_RK:  return rk_channel_unbind(index);
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126: gm8126_cleanup(); return EXIT_SUCCESS;
         case HAL_PLATFORM_AK:  return ak_channel_unbind(index);
         case HAL_PLATFORM_GM:  return gm_channel_unbind(index);
         case HAL_PLATFORM_V1:  return v1_channel_unbind(index);
@@ -491,6 +501,10 @@ int media_video_disable(char index, char jpeg) {
         case HAL_PLATFORM_M6:  return m6_video_destroy(index);
         case HAL_PLATFORM_RK:  return rk_video_destroy(index);
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126:
+            gm8126_cleanup();
+            gm8126_state[0].enable = 0;
+            return EXIT_SUCCESS;
         case HAL_PLATFORM_AK:  return ak_video_destroy(index);
         case HAL_PLATFORM_GM:  return gm_video_destroy(index);
         case HAL_PLATFORM_V1:  return v1_video_destroy(index);
@@ -696,6 +710,7 @@ int media_mjpeg_enable(void) {
             case HAL_PLATFORM_M6:  ret = m6_video_create(index, &config); break;
             case HAL_PLATFORM_RK:  ret = rk_video_create(index, &config); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+            case HAL_PLATFORM_GM8126: ret = gm8126_video_create(index, &config); break;
             case HAL_PLATFORM_AK:  ret = ak_video_create(index, &config); break;
             case HAL_PLATFORM_GM:  ret = gm_video_create(index, &config); break;
             case HAL_PLATFORM_V1:  ret = v1_video_create(index, &config); break;
@@ -789,6 +804,7 @@ int media_mp4_enable(void) {
             case HAL_PLATFORM_M6:  ret = m6_video_create(index, &config); break;
             case HAL_PLATFORM_RK:  ret = rk_video_create(index, &config); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+            case HAL_PLATFORM_GM8126: ret = gm8126_video_create(index, &config); break;
             case HAL_PLATFORM_AK:  ret = ak_video_create(index, &config); break;
             case HAL_PLATFORM_GM:  ret = gm_video_create(index, &config); break;
             case HAL_PLATFORM_V1:  ret = v1_video_create(index, &config); break;
@@ -843,6 +859,7 @@ int sdk_start(void) {
         case HAL_PLATFORM_M6:  ret = m6_hal_init(); break;
         case HAL_PLATFORM_RK:  ret = rk_hal_init(); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126: ret = gm8126_hal_init(); break;
         case HAL_PLATFORM_AK:  ret = ak_hal_init(); break;
         case HAL_PLATFORM_GM:  ret = gm_hal_init(); break;
         case HAL_PLATFORM_V1:  ret = v1_hal_init(); break;
@@ -882,6 +899,9 @@ int sdk_start(void) {
             rk_vid_cb = save_video_stream;
             break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126:
+            gm8126_vid_cb = save_video_stream;
+            break;
         case HAL_PLATFORM_AK:
             ak_aud_cb = save_audio_stream;
             ak_vid_cb = save_video_stream;
@@ -937,6 +957,7 @@ int sdk_start(void) {
         case HAL_PLATFORM_M6:  ret = m6_system_init(); break;
         case HAL_PLATFORM_RK:  ret = rk_system_init(0); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126: ret = EXIT_SUCCESS; break;
         case HAL_PLATFORM_AK:  ret = ak_system_init(app_config.sensor_config); break;
         case HAL_PLATFORM_GM:  ret = gm_system_init(); break;
         case HAL_PLATFORM_V1:  ret = v1_system_init(app_config.sensor_config); break;
@@ -978,6 +999,7 @@ int sdk_start(void) {
             height, app_config.mirror, app_config.flip, framerate); break;
         case HAL_PLATFORM_RK:  ret = rk_pipeline_create(width, height); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126: ret = gm8126_capture_open(); break;
         case HAL_PLATFORM_AK:  ret = ak_pipeline_create(width, height,
             app_config.mirror, app_config.flip,
             app_config.mjpeg_width, app_config.mjpeg_height); break;
@@ -1088,6 +1110,7 @@ int sdk_stop(void) {
         case HAL_PLATFORM_M6:  m6_video_destroy_all(); break;
         case HAL_PLATFORM_RK:  rk_video_destroy_all(); break;
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+        case HAL_PLATFORM_GM8126: gm8126_cleanup(); gm8126_state[0].enable = 0; break;
         case HAL_PLATFORM_AK:  ak_video_destroy_all(); break;
         case HAL_PLATFORM_GM:  gm_video_destroy_all(); break;
         case HAL_PLATFORM_V1:  v1_video_destroy_all(); break;

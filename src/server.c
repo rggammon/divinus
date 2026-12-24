@@ -762,6 +762,16 @@ void respond_request(http_request_t *req) {
         return;
     }
 
+    if (plat == HAL_PLATFORM_GM8126 && !EQUALS(req->uri, "/api/status")) {
+        respLen = sprintf(response,
+            "HTTP/1.1 501 Not Implemented\r\n"
+            "Content-Type: text/plain\r\n"
+            "Connection: close\r\n\r\n"
+            "GM8126 supports H.264 over RTSP only; use V4L2 for manual exposure/gain.\n");
+        send_and_close(req->clntFd, response, respLen);
+        return;
+    }
+
     if (EQUALS(req->uri, "/exit")) {
         respLen = sprintf(response,
             "HTTP/1.1 200 OK\r\n"

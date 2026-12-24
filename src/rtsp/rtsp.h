@@ -118,9 +118,15 @@ struct connection_item_t {
      * per frame: on small SoCs a send() costs ~100 us whatever its size */
     unsigned char *tx_buf;
     unsigned int tx_len;
+    unsigned int tx_sent, tx_capacity;
+    char *reply_buf;
+    unsigned int reply_len, reply_sent;
+    unsigned int video_drops;
+    char nonblocking_video, video_wait_idr, video_idr_requested;
     struct list_t list_entry;
 };
 #define RTSP_TX_BATCH (64 * 1024)
+#define RTSP_TX_LIMIT (4 * 1024 * 1024)
 
 struct transfer_item_t {
     struct list_t list_entry;
@@ -149,6 +155,8 @@ struct __rtsp_obj_t {
     char isAuthOn;
     char user[32];
     char pass[32];
+    char nonblocking_video;
+    unsigned int video_discontinuity;
 };
 
 struct sock_select_t {
@@ -179,6 +187,34 @@ static inline void rtsp_lock(rtsp_handle h)
 static inline void rtsp_unlock(rtsp_handle h)
 {
     pthread_mutex_unlock(&h->mutex);
+}
+
+static inline int rtsp_tx_reserve(struct connection_item_t *con, size_t extra)
+{
+    if (extra > RTSP_TX_LIMIT || con->tx_len > RTSP_TX_LIMIT - extra) {
+        ERR("client output exceeds the bounded RTSP queue\n");
+        return FAILURE;
+    }
+    size_t size = con->tx_len + extra;
+    if (size <= con->tx_capacity)
+        return SUCCESS;
+    unsigned char *data = realloc(con->tx_buf, size);
+    if (!data) {
+        ERR("allocating client output queue failed\n");
+        return FAILURE;
+    }
+    con->tx_buf = data;
+    con->tx_capacity = size;
+    return SUCCESS;
+}
+
+static inline int rtsp_tx_append(struct connection_item_t *con, const void *data, size_t size)
+{
+    if (rtsp_tx_reserve(con, size) != SUCCESS)
+        return FAILURE;
+    memcpy(con->tx_buf + con->tx_len, data, size);
+    con->tx_len += size;
+    return SUCCESS;
 }
 
 static inline int __read_line(struct connection_item_t *p, char *buf)

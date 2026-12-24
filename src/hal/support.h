@@ -16,6 +16,7 @@
 #elif defined(__arm__) && !defined(__ARM_PCS_VFP)
 #include "plus/ak_hal.h"
 #include "plus/gm_hal.h"
+#include "plus/gm8126_hal.h"
 #include "hisi/v1_hal.h"
 #include "hisi/v2_hal.h"
 #include "hisi/v3_hal.h"
