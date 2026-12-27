@@ -30,6 +30,26 @@ static int gm_ioctl(int fd, unsigned long op, void *arg)
     return ret;
 }
 
+int gm8126_manual_controls(int fd, int exposure, int gain)
+{
+    const struct v4l2_control modes[] = {
+        {.id = V4L2_CID_EXPOSURE_AUTO, .value = V4L2_EXPOSURE_MANUAL},
+        {.id = V4L2_CID_AUTOGAIN, .value = 0}
+    };
+    for (unsigned int i = 0; i < 2; i++) {
+        struct v4l2_queryctrl query = {.id = modes[i].id};
+        struct v4l2_control mode = modes[i];
+        if (!(i ? gain : exposure)) continue;
+        if (gm_ioctl(fd, VIDIOC_QUERYCTRL, &query) < 0) {
+            if (errno == EINVAL) continue;
+            return -1;
+        }
+        if (query.flags & V4L2_CTRL_FLAG_DISABLED) continue;
+        if (gm_ioctl(fd, VIDIOC_S_CTRL, &mode) < 0) return -1;
+    }
+    return 0;
+}
+
 int gm8126_compatible(const char *data, size_t length)
 {
     static const char match[] = "grainmedia,gm8126";

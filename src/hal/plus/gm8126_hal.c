@@ -87,7 +87,10 @@ int gm8126_control_cli(int argc, char **argv)
     int fd = gm8126_find_video("gm-cap020", "GM8126 capture");
     if (fd < 0)
         HAL_ERROR("gm8126", "Finding capture controls: %s\n", strerror(errno));
-    int ret = ioctl(fd, VIDIOC_S_EXT_CTRLS, &controls);
+    int ret = gm8126_manual_controls(fd, exposure >= 0, gain >= 0);
+    if (ret < 0)
+        HAL_DANGER("gm8126", "Selecting manual controls: %s\n", strerror(errno));
+    else ret = ioctl(fd, VIDIOC_S_EXT_CTRLS, &controls);
     if (ret < 0)
         HAL_DANGER("gm8126", "Setting manual controls (index %u): %s\n",
             controls.error_idx, strerror(errno));

@@ -36,6 +36,7 @@ static int fake_munmap(void *data, size_t size);
 static int step, corrupt, stops, closes, unmapped;
 static unsigned char encoded[256];
 static int dir_index;
+static int auto_query_error, auto_set_error, manual_sets;
 
 static DIR *fake_opendir(const char *path)
 {
@@ -69,6 +70,20 @@ static int fake_ioctl(int fd, unsigned long op, ...)
     void *arg = va_arg(args, void *);
     va_end(args);
     struct v4l2_buffer *b = arg;
+    if (op == VIDIOC_QUERYCTRL) {
+        struct v4l2_queryctrl *q = arg;
+        assert(q->id == V4L2_CID_EXPOSURE_AUTO || q->id == V4L2_CID_AUTOGAIN);
+        if (auto_query_error) { errno = auto_query_error; return -1; }
+        return 0;
+    }
+    if (op == VIDIOC_S_CTRL) {
+        struct v4l2_control *c = arg;
+        assert((c->id == V4L2_CID_EXPOSURE_AUTO && c->value == V4L2_EXPOSURE_MANUAL) ||
+            (c->id == V4L2_CID_AUTOGAIN && c->value == 0));
+        if (auto_set_error) { errno = auto_set_error; return -1; }
+        manual_sets++;
+        return 0;
+    }
     if (op == VIDIOC_QUERYCAP) {
         struct v4l2_capability *cap = arg;
         strcpy((char *)cap->driver, fd == 301 ? "gm-cap020" : "gm-mcp200");
@@ -152,6 +167,16 @@ int main(void)
     assert(!gm8126_compatible("other,gm8126", sizeof("other,gm8126")));
     assert(gm8126_find_video("gm-cap020", "GM8126 capture") == 301);
     assert(gm8126_find_video("gm-mcp200", "GM8126 H.264 encoder") == 302);
+    assert(gm8126_manual_controls(101, 1, 1) == 0 && manual_sets == 2);
+    assert(gm8126_manual_controls(101, 0, 1) == 0 && manual_sets == 3);
+    auto_query_error = EINVAL;
+    assert(gm8126_manual_controls(101, 1, 1) == 0 && manual_sets == 3);
+    auto_query_error = EIO;
+    assert(gm8126_manual_controls(101, 1, 1) == -1 && errno == EIO);
+    auto_query_error = 0;
+    auto_set_error = EIO;
+    assert(gm8126_manual_controls(101, 1, 1) == -1 && errno == EIO);
+    auto_set_error = 0;
     setup();
     gm8126_frame frame;
     assert(gm8126_encode(&frame) == 0);

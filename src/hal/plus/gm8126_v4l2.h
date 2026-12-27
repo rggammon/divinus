@@ -19,6 +19,7 @@ typedef struct {
 
 int gm8126_compatible(const char *data, size_t length);
 int gm8126_find_video(const char *driver, const char *card);
+int gm8126_manual_controls(int fd, int exposure, int gain);
 int gm8126_capture_open(void);
 int gm8126_encoder_open(const hal_vidconfig *config);
 int gm8126_stream_start(void);
