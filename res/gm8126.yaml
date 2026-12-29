@@ -34,7 +34,11 @@ record:
 stream:
   enable: false
 night_mode:
-  enable: false
+  enable: true
+  ir_cut_pin1: 20
+  ir_cut_enable_pin: 6
+  ir_led_pin: 20
+  pin_switch_delay_us: 1000
 http_post:
   enable: false
 audio:

@@ -38,10 +38,17 @@ int gm8126_config_validate(void)
     if (app_config.watchdog)
         HAL_ERROR("gm8126", "Set system.watchdog: 0; the external feeder owns /dev/watchdog.\n");
     if (app_config.audio_enable || app_config.osd_enable || app_config.mjpeg_enable ||
-        app_config.jpeg_enable || app_config.night_mode_enable || app_config.onvif_enable ||
+        app_config.jpeg_enable || app_config.onvif_enable ||
         app_config.record_enable || app_config.http_post_enable || app_config.stream_enable)
         HAL_ERROR("gm8126", "Only one H.264 RTSP stream is supported; disable audio, OSD, "
-            "MJPEG/JPEG, night mode/PTZ/ONVIF, recording, HTTP post and other outputs.\n");
+            "MJPEG/JPEG, PTZ/ONVIF, recording, HTTP post and other outputs.\n");
+    if (app_config.night_mode_enable) {
+        if (app_config.adc_device[0] || app_config.ir_sensor_pin != 999)
+            HAL_ERROR("gm8126", "Switching between day and night by itself isn't supported yet; "
+                "remove night_mode.adc_device and ir_sensor_pin.\n");
+        HAL_WARNING("gm8126", "Night mode only drives the IR-cut filter and the IR LEDs, "
+            "the picture stays in colour.\n");
+    }
     if (!app_config.mp4_enable || !app_config.rtsp_enable ||
         app_config.mp4_codecH265 || app_config.mp4_width != GM8126_WIDTH ||
         app_config.mp4_height != GM8126_HEIGHT || app_config.mp4_fps != 30 ||

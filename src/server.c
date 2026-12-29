@@ -762,7 +762,8 @@ void respond_request(http_request_t *req) {
         return;
     }
 
-    if (plat == HAL_PLATFORM_GM8126 && !EQUALS(req->uri, "/api/status")) {
+    if (plat == HAL_PLATFORM_GM8126 && !EQUALS(req->uri, "/api/status") &&
+        !EQUALS(req->uri, "/api/night")) {
         respLen = sprintf(response,
             "HTTP/1.1 501 Not Implemented\r\n"
             "Content-Type: text/plain\r\n"
